@@ -39,11 +39,20 @@ def db_config():
 
 
 def get_connection():
+    ca_path = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        os.getenv("DB_SSL_CA", "isrgrootx1.pem")
+    )
+
     config = {
-        "host": os.getenv("DB_HOST", "localhost"),
-        "user": os.getenv("DB_USER", "root"),
-        "password": os.getenv("DB_PASSWORD", ""),
-        "database": os.getenv("DB_NAME", "inventory_stock_db")
+        "host": os.getenv("DB_HOST"),
+        "port": int(os.getenv("DB_PORT", "4000")),
+        "user": os.getenv("DB_USER"),
+        "password": os.getenv("DB_PASSWORD"),
+        "database": os.getenv("DB_NAME"),
+        "ssl_ca": ca_path,
+        "ssl_verify_cert": True,
+        "ssl_verify_identity": True
     }
 
     return mysql.connector.connect(**config)
