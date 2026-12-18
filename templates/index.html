@@ -25,11 +25,12 @@
       <article class="stat-card"><div class="stat-top"><span>Total products</span><span class="stat-icon blue">▤</span></div><div class="stat-value" id="total-products">—</div><div class="stat-caption">Unique products in inventory</div></article>
       <article class="stat-card"><div class="stat-top"><span>Total units in stock</span><span class="stat-icon purple">▦</span></div><div class="stat-value" id="total-units">—</div><div class="stat-caption">Units currently available</div></article>
       <article class="stat-card"><div class="stat-top"><span>Inventory value</span><span class="stat-icon green">₹</span></div><div class="stat-value" id="stock-value">—</div><div class="stat-caption">Based on unit price × quantity</div></article>
+      <article class="stat-card"><div class="stat-top"><span>Total profit</span><span class="stat-icon green">₹</span></div><div class="stat-value" id="total-profit">—</div><div class="stat-caption">Profit from recorded stock OUT movements</div></article>
       <article class="stat-card"><div class="stat-top"><span>Low-stock items</span><span class="stat-icon orange">!</span></div><div class="stat-value" id="low-stock-count">—</div><div class="stat-caption">At or below reorder level</div></article>
     </section>
     <section class="content-grid">
       <article class="panel wide-panel" id="analytics-section"><div class="panel-heading"><div><h2>Current stock by product</h2><p>Compare available quantities across products</p></div><a class="text-link" href="/api/reports/stock-chart.png" target="_blank">Open chart ↗</a></div><div class="chart-wrap"><canvas id="stock-chart"></canvas><div id="chart-empty" class="empty-state hidden">Add products to see your stock chart.</div></div></article>
-      <article class="panel low-panel"><div class="panel-heading"><div><h2>Low-stock alerts</h2><p>Products that may need replenishment</p></div><span class="pill pill-warning" id="low-pill">0 items</span></div><div id="low-stock-list" class="alert-list"><div class="empty-state">Loading alerts…</div></div></article>
+      <article class="panel low-panel"><div class="panel-heading"><div><h2>Low-stock alerts</h2><p><span class="alert-light"></span> Products that may need replenishment</p></div><span class="pill pill-warning" id="low-pill">0 items</span></div><div id="low-stock-list" class="alert-list"><div class="empty-state">Loading alerts…</div></div></article>
     </section>
 
     <section class="panel trend-panel" id="trends-section">
@@ -45,16 +46,16 @@
     </section>
     <section class="panel" id="products-section"><div class="panel-heading section-heading"><div><h2>Products</h2><p>Manage products in your inventory database</p></div><button class="button button-primary" id="show-add-product">＋ Add product</button></div>
       <div class="table-tools"><input id="product-search" type="search" placeholder="Search product, SKU, or category…" aria-label="Search products"><a class="button button-light" href="/api/reports/products.csv">⇩ Export CSV</a></div>
-      <div class="table-scroll"><table><thead><tr><th>PRODUCT</th><th>SKU</th><th>CATEGORY</th><th>UNIT PRICE</th><th>QUANTITY</th><th>STOCK VALUE</th><th>STATUS</th></tr></thead><tbody id="products-body"><tr><td colspan="7" class="empty-state">Loading products…</td></tr></tbody></table></div>
+      <div class="table-scroll"><table><thead><tr><th>PRODUCT</th><th>SKU</th><th>CATEGORY</th><th>SELLING PRICE</th><th>QUANTITY</th><th>STOCK VALUE</th><th>STATUS</th></tr></thead><tbody id="products-body"><tr><td colspan="7" class="empty-state">Loading products…</td></tr></tbody></table></div>
     </section>
     <section class="content-grid forms-grid" id="movement-section">
-      <article class="panel"><div class="panel-heading"><div><h2>Add a product</h2><p>Create a product record and opening stock</p></div></div>
+      <article class="panel"><div class="panel-heading"><div><h2>Add a product</h2><p>Create a product record. Add stock separately using Record stock movement.</p></div></div>
         <form id="product-form" class="form-grid">
           <label>Product name<input name="product_name" required maxlength="120" placeholder="Wireless Keyboard"></label>
           <label>SKU / product code<input name="sku" required maxlength="40" placeholder="KB-001"></label>
           <label>Category<input name="category" required maxlength="80" placeholder="Electronics"></label>
-          <label>Unit price (₹)<input name="unit_price" type="number" min="0" step="0.01" required placeholder="899.50"></label>
-          <label>Opening quantity<input name="quantity" type="number" min="0" step="1" required value="0"></label>
+          <label>Purchase price per unit (₹)<input name="purchase_price" type="number" min="0" step="0.01" required placeholder="500.00"></label>
+          <label>Selling price per unit (₹)<input name="selling_price" type="number" min="0" step="0.01" required placeholder="700.00"></label>
           <label>Reorder level<input name="reorder_level" type="number" min="0" step="1" value="5" required></label>
           <button class="button button-primary form-submit" type="submit">Save product</button>
         </form>
@@ -69,7 +70,7 @@
         </form>
       </article>
     </section>
-    <section class="panel"><div class="panel-heading"><div><h2>Recent stock movements</h2><p>Latest stock receipts and issues</p></div></div><div class="table-scroll"><table><thead><tr><th>DATE</th><th>PRODUCT</th><th>SKU</th><th>TYPE</th><th>QUANTITY</th><th>NOTE</th></tr></thead><tbody id="movements-body"><tr><td colspan="6" class="empty-state">Loading movements…</td></tr></tbody></table></div></section>
+    <section class="panel"><div class="panel-heading"><div><h2>Recent stock movements</h2><p>Latest stock receipts and issues</p></div></div><div class="table-scroll"><table><thead><tr><th>DATE</th><th>PRODUCT</th><th>SKU</th><th>TYPE</th><th>QUANTITY</th><th>NOTE</th><th>PROFIT</th></tr></thead><tbody id="movements-body"><tr><td colspan="7" class="empty-state">Loading movements…</td></tr></tbody></table></div></section>
     <footer>StockWise · Inventory and Stocks Analysis System <span>Flask · MySQL · Pandas · NumPy</span></footer>
   </main>
 </div>

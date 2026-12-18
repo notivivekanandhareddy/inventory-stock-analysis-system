@@ -74,10 +74,12 @@ def initialize_database():
     cur.execute("""
         CREATE TABLE IF NOT EXISTS products (
             product_id INT AUTO_INCREMENT PRIMARY KEY,
-            sku VARCHAR(40) NOT NULL UNIQUE,
+            user_id INT NULL,
+            sku VARCHAR(40) NOT NULL,
             product_name VARCHAR(120) NOT NULL,
             category VARCHAR(80) NOT NULL,
             unit_price DECIMAL(12,2) NOT NULL CHECK (unit_price >= 0),
+            purchase_price DECIMAL(12,2) NOT NULL DEFAULT 0 CHECK (purchase_price >= 0),
             quantity INT NOT NULL DEFAULT 0 CHECK (quantity >= 0),
             reorder_level INT NOT NULL DEFAULT 5 CHECK (reorder_level >= 0),
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -91,9 +93,31 @@ def initialize_database():
             quantity INT NOT NULL CHECK (quantity > 0),
             note VARCHAR(255),
             movement_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            profit_per_unit DECIMAL(12,2) NOT NULL DEFAULT 0,
+            profit_total DECIMAL(14,2) NOT NULL DEFAULT 0,
             FOREIGN KEY (product_id) REFERENCES products(product_id)
         )
     """)
+    # Backward-compatible migration for databases created by earlier versions.
+    cur.execute("SHOW COLUMNS FROM products LIKE 'user_id'")
+    if not cur.fetchone(): cur.execute("ALTER TABLE products ADD COLUMN user_id INT NULL")
+    cur.execute("SHOW COLUMNS FROM products LIKE 'purchase_price'")
+    if not cur.fetchone(): cur.execute("ALTER TABLE products ADD COLUMN purchase_price DECIMAL(12,2) NOT NULL DEFAULT 0")
+    cur.execute("SHOW COLUMNS FROM stock_movements LIKE 'profit_per_unit'")
+    if not cur.fetchone(): cur.execute("ALTER TABLE stock_movements ADD COLUMN profit_per_unit DECIMAL(12,2) NOT NULL DEFAULT 0")
+    cur.execute("SHOW COLUMNS FROM stock_movements LIKE 'profit_total'")
+    if not cur.fetchone(): cur.execute("ALTER TABLE stock_movements ADD COLUMN profit_total DECIMAL(14,2) NOT NULL DEFAULT 0")
+    # Assign old shared products to the oldest account, preserving all rows.
+    cur.execute("SELECT user_id FROM users ORDER BY user_id LIMIT 1")
+    first_user = cur.fetchone()
+    if first_user:
+        cur.execute("UPDATE products SET user_id=%s WHERE user_id IS NULL", (first_user[0],))
+    cur.execute("SHOW INDEX FROM products WHERE Key_name='sku'")
+    sku_index = cur.fetchall()
+    if sku_index:
+        cur.execute("ALTER TABLE products DROP INDEX sku")
+    cur.execute("SHOW INDEX FROM products WHERE Key_name='uq_user_sku'")
+    if not cur.fetchall(): cur.execute("ALTER TABLE products ADD UNIQUE KEY uq_user_sku (user_id, sku)")
     conn.commit()
     cur.close()
     conn.close()
@@ -110,12 +134,12 @@ def json_safe(value):
     if hasattr(value, "as_tuple"): return float(value)
     return value
 
-def query_products():
+def query_products(user_id):
     conn = get_connection()
     cur = conn.cursor()
-    cur.execute("""SELECT product_id, sku, product_name, category, unit_price, quantity,
-                          reorder_level, quantity * unit_price AS stock_value, created_at
-                   FROM products ORDER BY product_name""")
+    cur.execute("""SELECT product_id, sku, product_name, category, unit_price, unit_price AS selling_price,
+                          purchase_price, quantity, reorder_level, quantity * unit_price AS stock_value, created_at
+                   FROM products WHERE user_id=%s ORDER BY product_name""", (user_id,))
     result = rows_to_dicts(cur)
     cur.close(); conn.close()
     return result
@@ -144,6 +168,9 @@ def register():
                 conn = get_connection(); cur = conn.cursor()
                 cur.execute("INSERT INTO users (full_name, email, password_hash) VALUES (%s, %s, %s)",
                             (name, email, generate_password_hash(password)))
+                new_user_id = cur.lastrowid
+                # If this is the first account, claim any legacy rows that predate user ownership.
+                cur.execute("UPDATE products SET user_id=%s WHERE user_id IS NULL", (new_user_id,))
                 conn.commit()
                 flash("Account created. You can now log in.", "success")
                 return redirect(url_for("login"))
@@ -208,7 +235,7 @@ def health():
 @login_required
 def list_products():
     try:
-        return jsonify([ {k: json_safe(v) for k,v in p.items()} for p in query_products() ])
+        return jsonify([ {k: json_safe(v) for k,v in p.items()} for p in query_products(session["user_id"]) ])
     except Error:
         return jsonify(error="Could not fetch products. Check database configuration."), 503
 
@@ -216,29 +243,26 @@ def list_products():
 @login_required
 def add_product():
     data = request.get_json(silent=True) or {}
-    required = ["sku", "product_name", "category", "unit_price", "quantity"]
+    required = ["sku", "product_name", "category", "selling_price", "purchase_price"]
     missing = [key for key in required if key not in data]
     if missing:
         return jsonify(error="Missing required fields", fields=missing), 400
     try:
-        price = float(data["unit_price"]); qty = int(data["quantity"])
+        price = float(data["selling_price"]); purchase = float(data["purchase_price"]); qty = 0
         reorder = int(data.get("reorder_level", 5))
-        if price < 0 or qty < 0 or reorder < 0:
-            return jsonify(error="Price, quantity, and reorder level cannot be negative."), 400
+        if price < 0 or purchase < 0 or reorder < 0:
+            return jsonify(error="Purchase price, selling price, and reorder level cannot be negative."), 400
         if not all(str(data[k]).strip() for k in ["sku", "product_name", "category"]):
             return jsonify(error="SKU, product name, and category cannot be blank."), 400
     except (TypeError, ValueError):
-        return jsonify(error="unit_price must be numeric; quantity and reorder_level must be integers."), 400
+        return jsonify(error="selling_price and purchase_price must be numeric; reorder_level must be an integer."), 400
     try:
         conn = get_connection(); cur = conn.cursor()
-        cur.execute("""INSERT INTO products (sku, product_name, category, unit_price, quantity, reorder_level)
-                       VALUES (%s,%s,%s,%s,%s,%s)""",
-                    (str(data["sku"]).strip(), str(data["product_name"]).strip(),
-                     str(data["category"]).strip(), price, qty, reorder))
+        cur.execute("""INSERT INTO products (user_id, sku, product_name, category, unit_price, purchase_price, quantity, reorder_level)
+                       VALUES (%s,%s,%s,%s,%s,%s,0,%s)""",
+                    (session["user_id"], str(data["sku"]).strip(), str(data["product_name"]).strip(),
+                     str(data["category"]).strip(), price, purchase, reorder))
         product_id = cur.lastrowid
-        if qty > 0:
-            cur.execute("INSERT INTO stock_movements (product_id,movement_type,quantity,note) VALUES (%s,'IN',%s,%s)",
-                        (product_id, qty, "Opening stock"))
         conn.commit(); cur.close(); conn.close()
         return jsonify(message="Product added", product_id=product_id), 201
     except Error as exc:
@@ -257,20 +281,23 @@ def change_stock(movement_type):
     conn = get_connection(); cur = conn.cursor()
     try:
         conn.start_transaction()
-        cur.execute("SELECT quantity FROM products WHERE product_id=%s FOR UPDATE", (product_id,))
+        cur.execute("SELECT quantity, unit_price, purchase_price FROM products WHERE product_id=%s AND user_id=%s FOR UPDATE", (product_id, session["user_id"]))
         row = cur.fetchone()
         if not row:
             conn.rollback()
             return jsonify(error="Product not found."), 404
         current_qty = int(row[0])
+        selling_price = float(row[1]); purchase_price = float(row[2])
         if movement_type == "OUT" and qty > current_qty:
             conn.rollback()
             return jsonify(error=f"Insufficient stock. Available quantity: {current_qty}."), 409
         new_qty = current_qty + qty if movement_type == "IN" else current_qty - qty
         cur.execute("UPDATE products SET quantity=%s WHERE product_id=%s", (new_qty, product_id))
-        cur.execute("""INSERT INTO stock_movements (product_id,movement_type,quantity,note)
-                       VALUES (%s,%s,%s,%s)""",
-                    (product_id, movement_type, qty, str(data.get("note", "")).strip()[:255]))
+        profit_per_unit = round(selling_price - purchase_price, 2) if movement_type == "OUT" else 0
+        profit_total = round(profit_per_unit * qty, 2)
+        cur.execute("""INSERT INTO stock_movements (product_id,movement_type,quantity,note,profit_per_unit,profit_total)
+                       VALUES (%s,%s,%s,%s,%s,%s)""",
+                    (product_id, movement_type, qty, str(data.get("note", "")).strip()[:255], profit_per_unit, profit_total))
         conn.commit()
         return jsonify(message="Stock movement recorded", product_id=product_id,
                        movement_type=movement_type, quantity=new_qty), 200
@@ -292,7 +319,7 @@ def stock_out(): return change_stock("OUT")
 @login_required
 def summary():
     try:
-        products = pd.DataFrame(query_products())
+        products = pd.DataFrame(query_products(session["user_id"]))
         if products.empty:
             return jsonify(total_products=0, total_units=0, total_stock_value=0,
                            low_stock_count=0, low_stock_products=[])
@@ -300,7 +327,10 @@ def summary():
         products["unit_price"] = pd.to_numeric(products["unit_price"])
         products["stock_value"] = products["quantity"] * products["unit_price"]
         low = products[products["quantity"] <= products["reorder_level"]]
-        return jsonify(total_products=int(products["product_id"].nunique()),
+        conn = get_connection(); cur = conn.cursor()
+        cur.execute("SELECT COALESCE(SUM(m.profit_total),0) FROM stock_movements m JOIN products p ON p.product_id=m.product_id WHERE p.user_id=%s", (session["user_id"],))
+        total_profit = float(cur.fetchone()[0] or 0); cur.close(); conn.close()
+        return jsonify(total_profit=round(total_profit,2), total_products=int(products["product_id"].nunique()),
                        total_units=int(products["quantity"].sum()),
                        total_stock_value=round(float(products["stock_value"].sum()), 2),
                        low_stock_count=int(len(low)),
@@ -312,7 +342,7 @@ def summary():
 @login_required
 def category_analysis():
     try:
-        df = pd.DataFrame(query_products())
+        df = pd.DataFrame(query_products(session["user_id"]))
         if df.empty:
             return jsonify(categories=[])
         df["unit_price"] = pd.to_numeric(df["unit_price"])
@@ -383,9 +413,9 @@ def inventory_trends():
 
     try:
         conn = get_connection(); cur = conn.cursor(dictionary=True)
-        cur.execute("SELECT product_id, quantity, unit_price, created_at FROM products")
+        cur.execute("SELECT product_id, quantity, unit_price, created_at FROM products WHERE user_id=%s", (session["user_id"],))
         product_rows = cur.fetchall()
-        cur.execute("SELECT product_id, movement_type, quantity, movement_date FROM stock_movements ORDER BY movement_date")
+        cur.execute("SELECT m.product_id, m.movement_type, m.quantity, m.movement_date FROM stock_movements m JOIN products p ON p.product_id=m.product_id WHERE p.user_id=%s ORDER BY m.movement_date", (session["user_id"],))
         movement_rows = cur.fetchall()
         cur.close(); conn.close()
 
@@ -540,7 +570,7 @@ def product_count_analysis():
 @login_required
 def products_csv():
     try:
-        df = pd.DataFrame(query_products())
+        df = pd.DataFrame(query_products(session["user_id"]))
         output = BytesIO()
         output.write(df.to_csv(index=False).encode("utf-8-sig")); output.seek(0)
         return send_file(output, mimetype="text/csv", as_attachment=True, download_name="inventory_report.csv")
@@ -551,7 +581,7 @@ def products_csv():
 @login_required
 def stock_chart():
     try:
-        df = pd.DataFrame(query_products())
+        df = pd.DataFrame(query_products(session["user_id"]))
         if df.empty:
             return jsonify(error="Add products before generating a chart."), 400
         df = df.sort_values("quantity", ascending=False).head(15)
@@ -572,9 +602,9 @@ def movements():
     try:
         conn = get_connection(); cur = conn.cursor()
         cur.execute("""SELECT m.movement_id, p.sku, p.product_name, m.movement_type,
-                              m.quantity, m.note, m.movement_date
+                              m.quantity, m.note, m.movement_date, m.profit_per_unit, m.profit_total
                        FROM stock_movements m JOIN products p ON p.product_id=m.product_id
-                       ORDER BY m.movement_date DESC LIMIT 200""")
+                       WHERE p.user_id=%s ORDER BY m.movement_date DESC LIMIT 200""", (session["user_id"],))
         result = rows_to_dicts(cur); cur.close(); conn.close()
         return jsonify([{k: json_safe(v) for k,v in r.items()} for r in result])
     except Error:
